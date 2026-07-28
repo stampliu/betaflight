@@ -78,6 +78,7 @@
 #include "fc/core.h"
 #include "fc/dispatch.h"
 #include "fc/rc.h"
+#include "msp/msp_protocol_custom.h"  // ToFUAV custom MSP extensions
 #include "fc/rc_adjustments.h"
 #include "fc/rc_controls.h"
 #include "fc/rc_modes.h"
@@ -2924,6 +2925,39 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
     case MSP_SET_MOTOR:
         for (int i = 0; i < getMotorCount(); i++) {
             motor_disarmed[i] = motorConvertFromExternal(sbufReadU16(src));
+        }
+        break;
+
+    // ToFUAV extension: Direct setpoint rate control (bypasses rates curve)
+    case MSP_SET_SETPOINT_RATE:
+        if (dataSize >= 16) {
+            // Read 4 x float32 (little-endian): roll, pitch, yaw (deg/s), throttle (0.0~1.0)
+            union { float f; uint32_t u; } rollRate, pitchRate, yawRate, throttle;
+
+            rollRate.u = sbufReadU32(src);
+            pitchRate.u = sbufReadU32(src);
+            yawRate.u = sbufReadU32(src);
+            throttle.u = sbufReadU32(src);
+
+            setExternalSetpoint(rollRate.f, pitchRate.f, yawRate.f, throttle.f);
+        } else {
+            return MSP_RESULT_ERROR;
+        }
+        break;
+
+    // ToFUAV extension: Override AHRS heading from external source (e.g. Vicon)
+    case MSP_SET_EXTERNAL_HEADING:
+        if (dataSize >= 4) {
+            union { float f; uint32_t u; } headingDeg;
+            headingDeg.u = sbufReadU32(src);
+            // Convert degrees to BF decidegrees (0.1 deg units)
+            int16_t yawDeciDeg = lrintf(headingDeg.f * 10.0f);
+            if (yawDeciDeg < 0) {
+                yawDeciDeg += 3600;
+            }
+            imuSetHeadingDeciDeg(yawDeciDeg);
+        } else {
+            return MSP_RESULT_ERROR;
         }
         break;
 

@@ -49,3 +49,13 @@ float getFeedforward(int axis);
 void updateRcRefreshRate(timeUs_t currentTimeUs, bool rxReceivingSignal);
 uint16_t getCurrentRxRateHz(void);
 bool getRxRateValid(void);
+
+// External setpoint control for AI/autonomous systems (ToFUAV extension)
+// These functions allow direct rate control, bypassing the rates curve
+extern bool externalSetpointActive;
+extern float externalSetpointRate[3];  // Roll, Pitch, Yaw in deg/s
+extern float externalThrottle;         // Normalized throttle 0.0 ~ 1.0
+
+void setExternalSetpoint(float rollRate, float pitchRate, float yawRate, float throttle);
+void clearExternalSetpoint(void);
+bool isExternalSetpointActive(void);

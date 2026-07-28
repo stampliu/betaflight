@@ -77,6 +77,13 @@ static bool isRxRateValid = false;
 static float rcCommandDivider = 500.0f;
 static float rcCommandYawDivider = 500.0f;
 
+// External setpoint control for AI/autonomous systems (ToFUAV extension)
+bool externalSetpointActive = false;
+float externalSetpointRate[3] = {0.0f, 0.0f, 0.0f};  // Roll, Pitch, Yaw in deg/s
+float externalThrottle = 0.0f;                        // Normalized throttle 0.0 ~ 1.0
+static timeUs_t externalSetpointLastUpdateUs = 0;
+#define EXTERNAL_SETPOINT_TIMEOUT_US 100000  // 100ms timeout for safety
+
 enum {
     ROLL_FLAG = 1 << ROLL,
     PITCH_FLAG = 1 << PITCH,
@@ -118,6 +125,42 @@ float getSetpointRate(int axis)
 #else
     return rawSetpoint[axis];
 #endif
+}
+
+// External setpoint control functions (ToFUAV extension)
+void setExternalSetpoint(float rollRate, float pitchRate, float yawRate, float throttle)
+{
+    // Rate limits: -1998 to +1998 deg/s (same as SETPOINT_RATE_LIMIT_MIN/MAX)
+    externalSetpointRate[FD_ROLL] = constrainf(rollRate, -1998.0f, 1998.0f);
+    externalSetpointRate[FD_PITCH] = constrainf(pitchRate, -1998.0f, 1998.0f);
+    externalSetpointRate[FD_YAW] = constrainf(yawRate, -1998.0f, 1998.0f);
+    externalThrottle = constrainf(throttle, 0.0f, 1.0f);
+    externalSetpointActive = true;
+    externalSetpointLastUpdateUs = micros();
+}
+
+void clearExternalSetpoint(void)
+{
+    externalSetpointActive = false;
+    externalSetpointRate[FD_ROLL] = 0.0f;
+    externalSetpointRate[FD_PITCH] = 0.0f;
+    externalSetpointRate[FD_YAW] = 0.0f;
+    externalThrottle = 0.0f;
+}
+
+bool isExternalSetpointActive(void)
+{
+    return externalSetpointActive;
+}
+
+static void checkExternalSetpointTimeout(void)
+{
+    if (externalSetpointActive) {
+        if (cmpTimeUs(micros(), externalSetpointLastUpdateUs) > EXTERNAL_SETPOINT_TIMEOUT_US) {
+            // Timeout - automatically disable external control for safety
+            externalSetpointActive = false;
+        }
+    }
 }
 
 static float maxRcRate[3];
@@ -706,12 +749,28 @@ static FAST_CODE_NOINLINE void calculateFeedforward(const pidRuntime_t *pid, fli
 
 FAST_CODE void processRcCommand(void)
 {
+    // Check for external setpoint timeout (ToFUAV extension)
+    checkExternalSetpointTimeout();
+
     if (isRxDataNew) {
         maxRcDeflectionAbs = 0.0f;
         for (int axis = FD_ROLL; axis <= FD_YAW; axis++) {
 
             float angleRate;
 
+            // External setpoint control mode (ToFUAV extension)
+            // When active, directly use the external rate setpoints, bypassing rates curve
+            if (externalSetpointActive) {
+                angleRate = externalSetpointRate[axis];
+                // Calculate approximate deflection for compatibility with other systems
+                if (maxRcRate[axis] > 0) {
+                    rcDeflection[axis] = constrainf(angleRate / maxRcRate[axis], -1.0f, 1.0f);
+                } else {
+                    rcDeflection[axis] = 0.0f;
+                }
+                rcDeflectionAbs[axis] = fabsf(rcDeflection[axis]);
+                maxRcDeflectionAbs = fmaxf(maxRcDeflectionAbs, rcDeflectionAbs[axis]);
+            } else
 #ifdef USE_GPS_RESCUE
             if ((axis == FD_YAW) && FLIGHT_MODE(GPS_RESCUE_MODE)) {
                 // If GPS Rescue is active then override the setpointRate used in the
@@ -789,6 +848,12 @@ FAST_CODE_NOINLINE void updateRcCommands(void)
     }
 
     rcCommand[THROTTLE] = rcLookupThrottle(tmp);
+
+    // External throttle control (ToFUAV extension)
+    // When external setpoint is active, override throttle with external value
+    if (externalSetpointActive) {
+        rcCommand[THROTTLE] = PWM_RANGE_MIN + externalThrottle * PWM_RANGE;
+    }
 
     if (featureIsEnabled(FEATURE_3D) && !failsafeIsActive()) {
         if (!flight3DConfig()->switched_mode3d) {

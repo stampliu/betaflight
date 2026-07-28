@@ -457,7 +457,14 @@ static void applyMixToMotors(const float motorMix[MAX_SUPPORTED_MOTORS], motorMi
 #ifdef USE_THRUST_LINEARIZATION
         motorOutput = pidApplyThrustLinearization(motorOutput);
 #endif
-        motorOutput = motorOutputMin + motorOutputRange * motorOutput;
+        // Original Betaflight linear interpolation (commented out for ToFUAV):
+        // motorOutput = motorOutputMin + motorOutputRange * motorOutput;
+
+        // ToFUAV: Use max(setpoint, idle) logic instead of linear interpolation
+        // This preserves full throttle resolution above idle
+        // motorOutput at this point is normalized [0, 1], convert to DSHOT range
+        float directOutput = DSHOT_MIN_THROTTLE + motorOutput * (DSHOT_MAX_THROTTLE - DSHOT_MIN_THROTTLE);
+        motorOutput = MAX(directOutput, motorOutputMin);
 
 #ifdef USE_SERVOS
         if (mixerIsTricopter()) {
