@@ -93,3 +93,7 @@ void imuSetHasNewData(uint32_t dt);
 bool imuQuaternionHeadfreeOffsetSet(void);
 void imuQuaternionHeadfreeTransformVectorEarthToBody(vector3_t *v);
 bool isUpright(void);
+
+// ToFUAV extension: override AHRS heading from external source (e.g. Vicon).
+// Keeps current roll/pitch, replaces yaw. yawDeciDeg in 0.1° units (BF convention).
+void imuSetHeadingDeciDeg(int16_t yawDeciDeg);

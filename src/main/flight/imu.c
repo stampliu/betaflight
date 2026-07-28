@@ -209,13 +209,15 @@ static float invSqrt(float x)
 // headingErrMag - heading error (in earth frame) derived from magnetometter, rad/s around Z axis (* dcmKpGain)
 // headingErrCog - heading error (in earth frame) derived from CourseOverGround, rad/s around Z axis (* dcmKpGain)
 // dcmKpGain - gain applied to all error sources
+// DCM integral error terms (file-scope so imuSetHeadingDeciDeg can reset them)
+static float integralFBx = 0.0f, integralFBy = 0.0f, integralFBz = 0.0f;
+
 STATIC_UNIT_TESTED void imuMahonyAHRSupdate(float dt,
                                 float gx, float gy, float gz,
                                 bool useAcc, float ax, float ay, float az,
                                 float headingErrMag, float headingErrCog,
                                 const float dcmKpGain)
 {
-    static float integralFBx = 0.0f,  integralFBy = 0.0f, integralFBz = 0.0f;    // integral error terms scaled by Ki
 
     // Calculate general spin rate (rad/s)
     const float spin_rate = sqrtf(sq(gx) + sq(gy) + sq(gz));
@@ -894,4 +896,39 @@ bool isUpright(void)
 #else
     return true;
 #endif
+}
+
+void imuSetHeadingDeciDeg(int16_t yawDeciDeg)
+{
+    // Keep current roll/pitch from AHRS, replace yaw with external value.
+    // Rebuild quaternion q from (currentRoll, currentPitch, newYaw) in decidegrees.
+    int16_t r = attitude.values.roll;
+    int16_t p = attitude.values.pitch;
+    int16_t y = yawDeciDeg;
+
+    if (r > 1800) r -= 3600;
+    if (p > 1800) p -= 3600;
+    if (y > 1800) y -= 3600;
+
+    const float cosRoll  = cos_approx(DECIDEGREES_TO_RADIANS(r) * 0.5f);
+    const float sinRoll  = sin_approx(DECIDEGREES_TO_RADIANS(r) * 0.5f);
+    const float cosPitch = cos_approx(DECIDEGREES_TO_RADIANS(p) * 0.5f);
+    const float sinPitch = sin_approx(DECIDEGREES_TO_RADIANS(p) * 0.5f);
+    // BF internal convention: yaw negated when building quaternion (see imuComputeQuaternionFromRPY)
+    const float cosYaw   = cos_approx(DECIDEGREES_TO_RADIANS(-y) * 0.5f);
+    const float sinYaw   = sin_approx(DECIDEGREES_TO_RADIANS(-y) * 0.5f);
+
+    q.w = cosRoll * cosPitch * cosYaw + sinRoll * sinPitch * sinYaw;
+    q.x = sinRoll * cosPitch * cosYaw - cosRoll * sinPitch * sinYaw;
+    q.y = cosRoll * sinPitch * cosYaw + sinRoll * cosPitch * sinYaw;
+    q.z = cosRoll * cosPitch * sinYaw - sinRoll * sinPitch * cosYaw;
+
+    imuComputeRotationMatrix();
+    attitudeIsEstablished = true;
+    imuUpdateEulerAngles();
+
+    // Also clear DCM integrator to avoid old heading bias fighting back
+    integralFBx = 0.0f;
+    integralFBy = 0.0f;
+    integralFBz = 0.0f;
 }
