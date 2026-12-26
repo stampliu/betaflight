@@ -413,8 +413,13 @@ CLEAN_ARTIFACTS += $(TARGET_LST)
 CLEAN_ARTIFACTS += $(TARGET_DFU)
 CLEAN_ARTIFACTS += $(TARGET_UF2)
 
-# Make sure build date and revision is updated on every incremental build
-$(TARGET_OBJ_DIR)/build/version.o : $(SRC)
+# Make sure build date and revision is updated on every incremental build.
+# Depending only on $(SRC) misses a changed command-line REVISION when no source
+# timestamp changed, so force just this small object to rebuild.
+.PHONY: force_build_version
+force_build_version:
+
+$(TARGET_OBJ_DIR)/build/version.o : $(SRC) force_build_version
 
 # List of buildable ELF files and their object dependencies.
 # It would be nice to compute these lists, but that seems to be just beyond make.
