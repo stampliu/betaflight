@@ -21,6 +21,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <math.h>
 
 #include "platform.h"
 
@@ -77,6 +78,7 @@
 #include "io/vtx.h"
 
 #include "msp/msp.h"
+#include "msp/msp_protocol_custom.h"
 #include "msp/msp_serial.h"
 
 #include "osd/osd.h"
@@ -112,6 +114,48 @@
 #endif
 
 #include "tasks.h"
+
+static uint32_t tofuavMspStreamSequence;
+
+STATIC_ASSERT(sizeof(tofuavMspStreamPayload_t) == TOFUAV_MSP_STREAM_PAYLOAD_LENGTH,
+    tofuav_msp_stream_payload_size_mismatch);
+
+static void taskTofuavMspStream(timeUs_t currentTimeUs)
+{
+    UNUSED(currentTimeUs);
+
+    tofuavMspStreamPayload_t payload = {
+        .sequence = tofuavMspStreamSequence++,
+        .flags = (ARMING_FLAG(ARMED) ? TOFUAV_MSP_STREAM_FLAG_ARMED : 0)
+            | (IS_RC_MODE_ACTIVE(BOXMSPOVERRIDE) ? TOFUAV_MSP_STREAM_FLAG_OVERRIDE : 0),
+    };
+
+    for (int axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
+#if defined(USE_ACC)
+        payload.accel_raw[axis] = (int16_t)lrintf(acc.accADC.v[axis]);
+#else
+        payload.accel_raw[axis] = 0;
+#endif
+        payload.gyro_dps[axis] = (int16_t)lrintf(gyro.gyroADCf[axis]);
+        payload.attitude_decideg[axis] = attitude.raw[axis];
+    }
+
+    for (int channel = 0; channel < TOFUAV_MSP_STREAM_RC_MAIN_COUNT; channel++) {
+        payload.rc_main_us[channel] = (uint16_t)lrintf(rcData[channel]);
+    }
+
+    for (int channel = 0; channel < TOFUAV_MSP_STREAM_RC_AUX_COUNT; channel++) {
+        payload.rc_aux_us[channel] = (uint16_t)lrintf(rcData[AUX1 + channel]);
+    }
+
+    payload.battery_voltage_cv = getBatteryVoltage();
+
+    // mspSerialPush() preserves the standard MSPv2 header and CRC framing.
+    // A busy TX buffer simply leaves this sample unsent; no retry queue or
+    // stream-side accounting is needed.
+    mspSerialPush(SERIAL_PORT_UART4, MSP2_TOFUAV_IMU_STREAM, (uint8_t *)&payload,
+        sizeof(payload), MSP_DIRECTION_REPLY, MSP_V2_NATIVE);
+}
 
 // taskUpdateRxMain() has occasional peaks in execution time so normal moving average duration estimation doesn't work
 // Decay the estimated max task duration by 1/(1 << RX_TASK_DECAY_SHIFT) on every invocation
@@ -356,7 +400,8 @@ task_attribute_t task_attributes[TASK_COUNT] = {
 
     [TASK_SYSTEM] = DEFINE_TASK("SYSTEM", "LOAD", NULL, taskSystemLoad, TASK_PERIOD_HZ(10), TASK_PRIORITY_MEDIUM_HIGH),
     [TASK_MAIN] = DEFINE_TASK("SYSTEM", "UPDATE", NULL, taskMain, TASK_PERIOD_HZ(1000), TASK_PRIORITY_MEDIUM_HIGH),
-    [TASK_SERIAL] = DEFINE_TASK("SERIAL", NULL, NULL, taskHandleSerial, TASK_PERIOD_HZ(100), TASK_PRIORITY_LOW), // 100 Hz should be enough to flush up to 115 bytes @ 115200 baud
+    [TASK_SERIAL] = DEFINE_TASK("SERIAL", NULL, NULL, taskHandleSerial, TASK_PERIOD_HZ(100), TASK_PRIORITY_LOW),
+    [TASK_TOFUAV_MSP_STREAM] = DEFINE_TASK("TOFUAV_MSP", NULL, NULL, taskTofuavMspStream, TASK_PERIOD_HZ(TOFUAV_MSP_STREAM_RATE_HZ), TASK_PRIORITY_MEDIUM),
     [TASK_BATTERY_ALERTS] = DEFINE_TASK("BATTERY_ALERTS", NULL, NULL, taskBatteryAlerts, TASK_PERIOD_HZ(5), TASK_PRIORITY_MEDIUM),
     [TASK_BATTERY_VOLTAGE] = DEFINE_TASK("BATTERY_VOLTAGE", NULL, NULL, batteryUpdateVoltage, TASK_PERIOD_HZ(SLOW_VOLTAGE_TASK_FREQ_HZ), TASK_PRIORITY_MEDIUM), // Freq may be updated in tasksInit
     [TASK_BATTERY_CURRENT] = DEFINE_TASK("BATTERY_CURRENT", NULL, NULL, batteryUpdateCurrentMeter, TASK_PERIOD_HZ(50), TASK_PRIORITY_MEDIUM),
@@ -501,6 +546,7 @@ void tasksInit(void)
 
     setTaskEnabled(TASK_SERIAL, true);
     rescheduleTask(TASK_SERIAL, TASK_PERIOD_HZ(serialConfig()->serial_update_rate_hz));
+    setTaskEnabled(TASK_TOFUAV_MSP_STREAM, true);
 
     const bool useBatteryVoltage = batteryConfig()->voltageMeterSource != VOLTAGE_METER_NONE;
     setTaskEnabled(TASK_BATTERY_VOLTAGE, useBatteryVoltage);

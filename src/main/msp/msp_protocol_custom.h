@@ -9,6 +9,9 @@
 
 #pragma once
 
+#include <stddef.h>
+#include <stdint.h>
+
 // Custom MSP commands (250-255 reserved for user extensions)
 // These commands provide direct control interfaces for AI/autonomous flight
 
@@ -31,3 +34,48 @@
 // Payload: 4 bytes (1 x float32, little-endian)
 //   - Heading (degrees): 0..360 (or -180..180), same sign convention as BF attitude.values.yaw / 10
 #define MSP_SET_EXTERNAL_HEADING    253
+
+// Fixed native MSPv2 stream consumed by the companion computer.  It is
+// emitted by the flight-controller scheduler at 100 Hz; there is no runtime
+// configuration or acknowledgement command for this stream.
+#define MSP2_TOFUAV_IMU_STREAM             0x7001
+#define TOFUAV_MSP_STREAM_RATE_HZ           100
+#define TOFUAV_MSP_STREAM_PAYLOAD_LENGTH    45
+#define TOFUAV_MSP_STREAM_RC_MAIN_COUNT     4
+#define TOFUAV_MSP_STREAM_RC_AUX_COUNT      6
+
+#define TOFUAV_MSP_STREAM_FLAG_ARMED       (1U << 0)
+#define TOFUAV_MSP_STREAM_FLAG_OVERRIDE    (1U << 1)
+
+// The payload is deliberately packed.  All multibyte fields are little-endian
+// on the target.  gyro_dps is the rounded gyro.gyroADCf value, not a raw sensor
+// count reconstructed through the sensor scale.
+typedef struct __attribute__((packed)) {
+    uint32_t sequence;
+    uint8_t flags;
+    int16_t accel_raw[3];
+    int16_t gyro_dps[3];
+    int16_t attitude_decideg[3];
+    uint16_t rc_main_us[TOFUAV_MSP_STREAM_RC_MAIN_COUNT];
+    uint16_t rc_aux_us[TOFUAV_MSP_STREAM_RC_AUX_COUNT];
+    uint16_t battery_voltage_cv;
+} tofuavMspStreamPayload_t;
+
+STATIC_ASSERT(sizeof(tofuavMspStreamPayload_t) == TOFUAV_MSP_STREAM_PAYLOAD_LENGTH,
+    tofuav_msp_stream_payload_must_be_45_bytes);
+STATIC_ASSERT(offsetof(tofuavMspStreamPayload_t, sequence) == 0,
+    tofuav_msp_stream_sequence_offset_must_be_0);
+STATIC_ASSERT(offsetof(tofuavMspStreamPayload_t, flags) == 4,
+    tofuav_msp_stream_flags_offset_must_be_4);
+STATIC_ASSERT(offsetof(tofuavMspStreamPayload_t, accel_raw) == 5,
+    tofuav_msp_stream_accel_offset_must_be_5);
+STATIC_ASSERT(offsetof(tofuavMspStreamPayload_t, gyro_dps) == 11,
+    tofuav_msp_stream_gyro_offset_must_be_11);
+STATIC_ASSERT(offsetof(tofuavMspStreamPayload_t, attitude_decideg) == 17,
+    tofuav_msp_stream_attitude_offset_must_be_17);
+STATIC_ASSERT(offsetof(tofuavMspStreamPayload_t, rc_main_us) == 23,
+    tofuav_msp_stream_rc_main_offset_must_be_23);
+STATIC_ASSERT(offsetof(tofuavMspStreamPayload_t, rc_aux_us) == 31,
+    tofuav_msp_stream_rc_aux_offset_must_be_31);
+STATIC_ASSERT(offsetof(tofuavMspStreamPayload_t, battery_voltage_cv) == 43,
+    tofuav_msp_stream_battery_offset_must_be_43);

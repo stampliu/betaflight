@@ -596,11 +596,20 @@ bool mspSerialWaiting(void)
 
 void mspSerialInit(void)
 {
+    // UART4 is the fixed companion link.  Override persisted configuration
+    // before MSP scans the serial table so this port is always dedicated to
+    // MSP at 230400 baud, with no runtime companion-side setup command.
+    serialPortConfig_t *const tofuavPortConfig = serialFindPortConfigurationMutable(SERIAL_PORT_UART4);
+    if (tofuavPortConfig) {
+        tofuavPortConfig->functionMask = FUNCTION_MSP;
+        tofuavPortConfig->msp_baudrateIndex = BAUD_230400;
+    }
+
     memset(mspPorts, 0, sizeof(mspPorts));
     mspSerialAllocatePorts();
 }
 
-int mspSerialPush(serialPortIdentifier_e port, uint8_t cmd, uint8_t *data, int datalen, mspDirection_e direction, mspVersion_e mspVersion)
+int mspSerialPush(serialPortIdentifier_e port, uint16_t cmd, uint8_t *data, int datalen, mspDirection_e direction, mspVersion_e mspVersion)
 {
     int ret = 0;
 

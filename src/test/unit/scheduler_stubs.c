@@ -97,6 +97,12 @@ task_attribute_t task_attributes[TASK_COUNT] = {
         .desiredPeriodUs = TASK_PERIOD_HZ(100),
         .staticPriority = TASK_PRIORITY_LOW,
     },
+    [TASK_TOFUAV_MSP_STREAM] = {
+        .taskName = "TOFUAV_MSP",
+        .taskFunc = taskHandleSerial,
+        .desiredPeriodUs = TASK_PERIOD_HZ(100),
+        .staticPriority = TASK_PRIORITY_MEDIUM,
+    },
     [TASK_DISPATCH] = {
         .taskName = "DISPATCH",
         .taskFunc = dispatchProcess,

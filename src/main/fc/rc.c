@@ -150,7 +150,7 @@ void clearExternalSetpoint(void)
 
 bool isExternalSetpointActive(void)
 {
-    return externalSetpointActive;
+    return externalSetpointActive && IS_RC_MODE_ACTIVE(BOXMSPOVERRIDE);
 }
 
 static void checkExternalSetpointTimeout(void)
@@ -760,7 +760,7 @@ FAST_CODE void processRcCommand(void)
 
             // External setpoint control mode (ToFUAV extension)
             // When active, directly use the external rate setpoints, bypassing rates curve
-            if (externalSetpointActive) {
+            if (externalSetpointActive && IS_RC_MODE_ACTIVE(BOXMSPOVERRIDE)) {
                 angleRate = externalSetpointRate[axis];
                 // Calculate approximate deflection for compatibility with other systems
                 if (maxRcRate[axis] > 0) {
@@ -851,7 +851,7 @@ FAST_CODE_NOINLINE void updateRcCommands(void)
 
     // External throttle control (ToFUAV extension)
     // When external setpoint is active, override throttle with external value
-    if (externalSetpointActive) {
+    if (externalSetpointActive && IS_RC_MODE_ACTIVE(BOXMSPOVERRIDE)) {
         rcCommand[THROTTLE] = PWM_RANGE_MIN + externalThrottle * PWM_RANGE;
     }
 
