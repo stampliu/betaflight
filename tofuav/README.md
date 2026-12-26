@@ -32,21 +32,12 @@ all physical receiver channels, including the authorization switch, remain the
 source of RC data. There is no runtime stream configuration, acknowledgement,
 slow polling, retry, or diagnostic protocol.
 
-Configure the receiver mode switch on physical CH6 (Betaflight AUX2) with the
-following CLI settings:
-
-```text
-set msp_override_channels_mask = 0
-aux 2 50 1 1300 2100 0 0
-save
-```
-
-The first `2` is the free mode-condition slot, permanent ID `50` is
-`MSP OVERRIDE`, and AUX index `1` is AUX2/physical CH6. CH6 below 1300 selects
-MANUAL with BOX inactive; 1300--1699 selects POSITION with BOX active; and 1700
-or above selects AUTO with BOX active. Configuration validation keeps
-the existing protection that removes any nonzero raw-RC mask bit assigned to
-the AUX channel used by the BOX condition.
+Receiver mode ranges are aircraft-specific. The A navigation candidate
+requires MSP Override off in both low and middle positions, with authorization
+only in the high position. The B trajectory configuration uses the middle
+position for hold. Check the aircraft-specific configuration before use.
+Keep the physical RC channels authoritative. Do not reuse a retired collector
+mode range for A.
 
 The packed little-endian payload is exactly 45 bytes (54 bytes including the
 native MSPv2 framing):
