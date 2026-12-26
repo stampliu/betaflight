@@ -79,3 +79,24 @@ STATIC_ASSERT(offsetof(tofuavMspStreamPayload_t, rc_aux_us) == 31,
     tofuav_msp_stream_rc_aux_offset_must_be_31);
 STATIC_ASSERT(offsetof(tofuavMspStreamPayload_t, battery_voltage_cv) == 43,
     tofuav_msp_stream_battery_offset_must_be_43);
+
+#define MSP2_TOFUAV_RPM_STREAM             0x7002
+#define TOFUAV_MSP_RPM_PAYLOAD_LENGTH       33
+#define TOFUAV_MSP_RPM_MAX_AGE_US           10000
+#define TOFUAV_MSP_RPM_MOTORS               4
+
+// Same scheduler cycle and sequence as MSP2_TOFUAV_IMU_STREAM.
+typedef struct __attribute__((packed)) {
+    uint32_t sequence;
+    uint32_t fc_sample_us;
+    uint8_t valid_mask;
+    uint32_t mechanical_rpm[TOFUAV_MSP_RPM_MOTORS]; // mixer order: RR, FR, RL, FL
+    uint16_t age_us[TOFUAV_MSP_RPM_MOTORS];         // FC time since eRPM decoded
+} tofuavMspRpmPayload_t;
+
+STATIC_ASSERT(sizeof(tofuavMspRpmPayload_t) == TOFUAV_MSP_RPM_PAYLOAD_LENGTH,
+    tofuav_msp_rpm_size_must_be_33);
+STATIC_ASSERT(offsetof(tofuavMspRpmPayload_t, mechanical_rpm) == 9,
+    tofuav_msp_rpm_offset_must_be_9);
+STATIC_ASSERT(offsetof(tofuavMspRpmPayload_t, age_us) == 25,
+    tofuav_msp_age_offset_must_be_25);

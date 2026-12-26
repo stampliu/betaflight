@@ -39,10 +39,12 @@
 #include "drivers/accgyro/accgyro.h"
 #include "drivers/camera_control_impl.h"
 #include "drivers/compass/compass.h"
+#include "drivers/dshot.h"
 #include "drivers/sensor.h"
 #include "drivers/serial.h"
 #include "drivers/serial_usb_vcp.h"
 #include "drivers/stack_check.h"
+#include "drivers/time.h"
 #include "drivers/transponder_ir.h"
 #include "drivers/usb_io.h"
 #include "drivers/vtx_common.h"
@@ -123,6 +125,7 @@ STATIC_ASSERT(sizeof(tofuavMspStreamPayload_t) == TOFUAV_MSP_STREAM_PAYLOAD_LENG
 static void taskTofuavMspStream(timeUs_t currentTimeUs)
 {
     UNUSED(currentTimeUs);
+    const timeUs_t sampleUs = micros();
 
     tofuavMspStreamPayload_t payload = {
         .sequence = tofuavMspStreamSequence++,
@@ -153,8 +156,30 @@ static void taskTofuavMspStream(timeUs_t currentTimeUs)
     // mspSerialPush() preserves the standard MSPv2 header and CRC framing.
     // A busy TX buffer simply leaves this sample unsent; no retry queue or
     // stream-side accounting is needed.
-    mspSerialPush(SERIAL_PORT_UART4, MSP2_TOFUAV_IMU_STREAM, (uint8_t *)&payload,
-        sizeof(payload), MSP_DIRECTION_REPLY, MSP_V2_NATIVE);
+    if (mspSerialPush(SERIAL_PORT_UART4, MSP2_TOFUAV_IMU_STREAM, (uint8_t *)&payload,
+        sizeof(payload), MSP_DIRECTION_REPLY, MSP_V2_NATIVE) <= 0) {
+        return;
+    }
+
+    tofuavMspRpmPayload_t rpm = { .sequence = payload.sequence, .fc_sample_us = sampleUs };
+#ifdef USE_DSHOT_TELEMETRY
+    const uint8_t poles = motorConfig()->motorPoleCount;
+    if (mixerConfig()->mixerMode == MIXER_QUADX && dshotMotorCount == TOFUAV_MSP_RPM_MOTORS
+        && poles >= 2 && !(poles & 1U)) {
+        // DShot telemetry is indexed by logical motor, not by the remapped pin.
+        for (uint8_t i = 0; i < TOFUAV_MSP_RPM_MOTORS; ++i) {
+            uint32_t speed;
+            uint16_t age;
+            if (getFreshDshotRpm(i, sampleUs, TOFUAV_MSP_RPM_MAX_AGE_US, &speed, &age)) {
+                rpm.mechanical_rpm[i] = speed;
+                rpm.age_us[i] = age;
+                rpm.valid_mask |= 1U << i;
+            }
+        }
+    }
+#endif
+    mspSerialPush(SERIAL_PORT_UART4, MSP2_TOFUAV_RPM_STREAM, (uint8_t *)&rpm,
+        sizeof(rpm), MSP_DIRECTION_REPLY, MSP_V2_NATIVE);
 }
 
 // taskUpdateRxMain() has occasional peaks in execution time so normal moving average duration estimation doesn't work

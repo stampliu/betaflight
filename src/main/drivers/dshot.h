@@ -140,6 +140,8 @@ bool isDshotBitbangActive(const motorDevConfig_t *motorDevConfig);
 
 uint16_t getDshotErpm(uint8_t motorIndex);
 float getDshotRpm(uint8_t motorIndex);
+bool getFreshDshotRpm(uint8_t motorIndex, timeUs_t nowUs, uint16_t maxAgeUs,
+    uint32_t *rpm, uint16_t *ageUs);
 float getDshotRpmAverage(void);
 float getMotorFrequencyHz(uint8_t motorIndex);
 float getMinMotorFrequencyHz(void);

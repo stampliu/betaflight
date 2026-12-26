@@ -42,6 +42,7 @@
 #include "config/feature.h"
 
 #include "drivers/motor_types.h"
+#include "drivers/time.h"
 #include "drivers/timer.h"
 
 #include "drivers/dshot_command.h"
@@ -241,6 +242,9 @@ static void dshot_decode_telemetry_value(uint8_t motorIndex, uint32_t *pDecoded,
     }
 }
 
+static timeUs_t dshotRpmUpdatedUs[MAX_SUPPORTED_MOTORS];
+static uint32_t dshotRpmFreshMask;
+
 static void dshotUpdateTelemetryData(uint8_t motorIndex, dshotTelemetryType_t type, uint32_t value)
 {
     // Update telemetry data
@@ -267,6 +271,7 @@ FAST_CODE_NOINLINE void updateDshotTelemetry(void)
     const unsigned motorCount = MIN(MAX_SUPPORTED_MOTORS, dshotMotorCount);
     uint32_t erpmTotal = 0;
     uint32_t rpmSamples = 0;
+    const timeUs_t updateUs = micros();
 
     // Decode all telemetry data now to discharge interrupt from this task
     for (uint8_t k = 0; k < motorCount; k++) {
@@ -280,6 +285,8 @@ FAST_CODE_NOINLINE void updateDshotTelemetry(void)
 
             if (type == DSHOT_TELEMETRY_TYPE_eRPM) {
                 dshotRpm[k] = erpmToRpm(value);
+                dshotRpmUpdatedUs[k] = updateUs;
+                dshotRpmFreshMask |= 1U << k;
                 erpmTotal += value;
                 rpmSamples++;
             }
@@ -310,6 +317,23 @@ uint16_t getDshotErpm(uint8_t motorIndex)
 float getDshotRpm(uint8_t motorIndex)
 {
     return dshotRpm[motorIndex];
+}
+
+bool getFreshDshotRpm(uint8_t motorIndex, timeUs_t nowUs, uint16_t maxAgeUs,
+    uint32_t *rpm, uint16_t *ageUs)
+{
+    if (!useDshotTelemetry || motorIndex >= dshotMotorCount
+        || motorIndex >= MAX_SUPPORTED_MOTORS || !(dshotRpmFreshMask & (1U << motorIndex))) {
+        return false;
+    }
+    const uint32_t age = nowUs - dshotRpmUpdatedUs[motorIndex];
+    if (age > maxAgeUs) {
+        dshotRpmFreshMask &= ~(1U << motorIndex);
+        return false;
+    }
+    *rpm = lrintf(dshotRpm[motorIndex]);
+    *ageUs = age;
+    return true;
 }
 
 float getDshotRpmAverage(void)
@@ -349,6 +373,7 @@ bool isDshotTelemetryActive(void)
 void dshotCleanTelemetryData(void)
 {
     memset(&dshotTelemetryState, 0, sizeof(dshotTelemetryState));
+    dshotRpmFreshMask = 0;
 }
 
 #endif // USE_DSHOT_TELEMETRY
