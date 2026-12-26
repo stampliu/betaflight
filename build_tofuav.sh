@@ -8,22 +8,19 @@ JOBS="${JOBS:-$(nproc)}"
 
 cd "$SCRIPT_DIR"
 
-# Betaflight intentionally emits "norevision" for a dirty source tree.  That
-# value is not a valid seven-character MSP build revision and makes a local
-# firmware difficult for Configurator and our logs to identify.  Clean builds
-# use the Git commit; custom builds use a deterministic hash of the base commits
-# plus both the firmware and target-config patches.
+# The target header is tracked with the firmware. Use an exact seven-digit
+# revision even when Git would lengthen an ambiguous --short=7 prefix.
+if [[ "$CONFIG" != BETAFPVG473 ]]; then
+    echo "build_tofuav.sh checks the BETAFPVG473 target only" >&2
+    exit 2
+fi
+export BETAFLIGHT_CONFIG="$SCRIPT_DIR/tofuav"
 if [[ -n "${BUILD_REVISION:-}" ]]; then
     build_revision="$BUILD_REVISION"
-elif git diff --quiet HEAD -- && git -C src/config diff --quiet HEAD --; then
-    build_revision="$(git rev-parse --short=7 HEAD)"
+elif git diff --quiet HEAD --; then
+    build_revision="$(git rev-parse HEAD | cut -c1-7)"
 else
-    build_revision="$({
-        git rev-parse HEAD
-        git diff --binary HEAD
-        git -C src/config rev-parse HEAD
-        git -C src/config diff --binary HEAD
-    } | sha256sum | cut -c1-7)"
+    build_revision="$({ git rev-parse HEAD; git diff --binary HEAD; } | sha256sum | cut -c1-7)"
 fi
 if [[ ! "$build_revision" =~ ^[0-9a-f]{7}$ ]]; then
     echo "[ERROR] BUILD_REVISION 必须是 7 位小写十六进制字符，当前为: $build_revision" >&2

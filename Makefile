@@ -103,7 +103,12 @@ TOOLS_DIR  ?= $(ROOT)/tools
 DL_DIR     := $(ROOT)/downloads
 CONFIG_DIR ?= $(BETAFLIGHT_CONFIG)
 ifeq ($(CONFIG_DIR),)
+ifeq ($(CONFIG),BETAFPVG473)
+# The ToFUAV USB target lives in this fork at the same revision as the MSP code.
+CONFIG_DIR := $(ROOT)/tofuav
+else
 CONFIG_DIR := $(ROOT)/src/config
+endif
 endif
 DIRECTORIES := $(DL_DIR) $(TOOLS_DIR)
 
