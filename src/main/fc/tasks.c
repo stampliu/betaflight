@@ -116,52 +116,55 @@
 #endif
 
 #include "tasks.h"
-
-static uint32_t tofuavMspStreamSequence;
+#include "tofuav_msp_cadence.h"
 
 STATIC_ASSERT(sizeof(tofuavMspStreamPayload_t) == TOFUAV_MSP_STREAM_PAYLOAD_LENGTH,
     tofuav_msp_stream_payload_size_mismatch);
+STATIC_ASSERT(TOFUAV_MSP_SAMPLE_PERIOD_US == TASK_PERIOD_HZ(TOFUAV_MSP_STREAM_RATE_HZ),
+    tofuav_msp_stream_period_mismatch);
 
-static void taskTofuavMspStream(timeUs_t currentTimeUs)
+static tofuavMspCadence_t tofuavMspCadence;
+static struct {
+    tofuavMspStreamPayload_t flight;
+    tofuavMspRpmPayload_t rpm;
+    bool pending;
+} tofuavMspSnapshot;
+
+static NOINLINE void captureTofuavMspSnapshot(void)
 {
-    UNUSED(currentTimeUs);
     const timeUs_t sampleUs = micros();
-
-    tofuavMspStreamPayload_t payload = {
-        .sequence = tofuavMspStreamSequence++,
-        .flags = (ARMING_FLAG(ARMED) ? TOFUAV_MSP_STREAM_FLAG_ARMED : 0)
-            | (IS_RC_MODE_ACTIVE(BOXMSPOVERRIDE) ? TOFUAV_MSP_STREAM_FLAG_OVERRIDE : 0),
-    };
-
-    for (int axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
-#if defined(USE_ACC)
-        payload.accel_raw[axis] = (int16_t)lrintf(acc.accADC.v[axis]);
-#else
-        payload.accel_raw[axis] = 0;
-#endif
-        payload.gyro_dps[axis] = (int16_t)lrintf(gyro.gyroADCf[axis]);
-        payload.attitude_decideg[axis] = attitude.raw[axis];
-    }
-
-    for (int channel = 0; channel < TOFUAV_MSP_STREAM_RC_MAIN_COUNT; channel++) {
-        payload.rc_main_us[channel] = (uint16_t)lrintf(rcData[channel]);
-    }
-
-    for (int channel = 0; channel < TOFUAV_MSP_STREAM_RC_AUX_COUNT; channel++) {
-        payload.rc_aux_us[channel] = (uint16_t)lrintf(rcData[AUX1 + channel]);
-    }
-
-    payload.battery_voltage_cv = getBatteryVoltage();
-
-    // mspSerialPush() preserves the standard MSPv2 header and CRC framing.
-    // A busy TX buffer simply leaves this sample unsent; no retry queue or
-    // stream-side accounting is needed.
-    if (mspSerialPush(SERIAL_PORT_UART4, MSP2_TOFUAV_IMU_STREAM, (uint8_t *)&payload,
-        sizeof(payload), MSP_DIRECTION_REPLY, MSP_V2_NATIVE) <= 0) {
+    uint32_t sequence;
+    if (!tofuavMspCadenceTake(&tofuavMspCadence, sampleUs, &sequence)) {
         return;
     }
 
-    tofuavMspRpmPayload_t rpm = { .sequence = payload.sequence, .fc_sample_us = sampleUs };
+    tofuavMspStreamPayload_t *payload = &tofuavMspSnapshot.flight;
+    payload->sequence = sequence;
+    payload->flags = (ARMING_FLAG(ARMED) ? TOFUAV_MSP_STREAM_FLAG_ARMED : 0)
+        | (IS_RC_MODE_ACTIVE(BOXMSPOVERRIDE) ? TOFUAV_MSP_STREAM_FLAG_OVERRIDE : 0);
+
+    for (int axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
+#if defined(USE_ACC)
+        payload->accel_raw[axis] = (int16_t)lrintf(acc.accADC.v[axis]);
+#else
+        payload->accel_raw[axis] = 0;
+#endif
+        payload->gyro_dps[axis] = (int16_t)lrintf(gyro.gyroADCf[axis]);
+        payload->attitude_decideg[axis] = attitude.raw[axis];
+    }
+
+    for (int channel = 0; channel < TOFUAV_MSP_STREAM_RC_MAIN_COUNT; channel++) {
+        payload->rc_main_us[channel] = (uint16_t)lrintf(rcData[channel]);
+    }
+
+    for (int channel = 0; channel < TOFUAV_MSP_STREAM_RC_AUX_COUNT; channel++) {
+        payload->rc_aux_us[channel] = (uint16_t)lrintf(rcData[AUX1 + channel]);
+    }
+
+    payload->battery_voltage_cv = getBatteryVoltage();
+
+    tofuavMspRpmPayload_t *rpm = &tofuavMspSnapshot.rpm;
+    *rpm = (tofuavMspRpmPayload_t){ .sequence = sequence, .fc_sample_us = sampleUs };
 #ifdef USE_DSHOT_TELEMETRY
     const uint8_t poles = motorConfig()->motorPoleCount;
     if (mixerConfig()->mixerMode == MIXER_QUADX && dshotMotorCount == TOFUAV_MSP_RPM_MOTORS
@@ -171,15 +174,51 @@ static void taskTofuavMspStream(timeUs_t currentTimeUs)
             uint32_t speed;
             uint16_t age;
             if (getFreshDshotRpm(i, sampleUs, TOFUAV_MSP_RPM_MAX_AGE_US, &speed, &age)) {
-                rpm.mechanical_rpm[i] = speed;
-                rpm.age_us[i] = age;
-                rpm.valid_mask |= 1U << i;
+                rpm->mechanical_rpm[i] = speed;
+                rpm->age_us[i] = age;
+                rpm->valid_mask |= 1U << i;
             }
         }
     }
 #endif
-    mspSerialPush(SERIAL_PORT_UART4, MSP2_TOFUAV_RPM_STREAM, (uint8_t *)&rpm,
-        sizeof(rpm), MSP_DIRECTION_REPLY, MSP_V2_NATIVE);
+    tofuavMspSnapshot.pending = true;
+}
+
+static FAST_CODE void taskGyroWithTofuavSample(timeUs_t currentTimeUs)
+{
+    taskGyroSample(currentTimeUs);
+    // Check at gyro rate, not the slower PID/filter rate. Snapshot the most
+    // recent completed filtered gyro and DShot data, without changing either.
+    if (tofuavMspCadenceDue(&tofuavMspCadence, currentTimeUs)) {
+        captureTofuavMspSnapshot();
+    }
+}
+
+static bool tofuavMspSnapshotReady(timeUs_t currentTimeUs, timeDelta_t currentDeltaTimeUs)
+{
+    UNUSED(currentTimeUs);
+    UNUSED(currentDeltaTimeUs);
+    return tofuavMspSnapshot.pending;
+}
+
+static void taskTofuavMspStream(timeUs_t currentTimeUs)
+{
+    if (!tofuavMspSnapshot.pending) {
+        return;
+    }
+    // Both tasks run cooperatively on the FC. A new snapshot may overwrite
+    // an unsent one; a busy UART never leaves work pending for a retry.
+    tofuavMspSnapshot.pending = false;
+    if (currentTimeUs - tofuavMspSnapshot.rpm.fc_sample_us >= TOFUAV_MSP_SAMPLE_PERIOD_US) {
+        return;
+    }
+
+    if (mspSerialPush(SERIAL_PORT_UART4, MSP2_TOFUAV_IMU_STREAM, (uint8_t *)&tofuavMspSnapshot.flight,
+        sizeof(tofuavMspSnapshot.flight), MSP_DIRECTION_REPLY, MSP_V2_NATIVE) <= 0) {
+        return;
+    }
+    mspSerialPush(SERIAL_PORT_UART4, MSP2_TOFUAV_RPM_STREAM, (uint8_t *)&tofuavMspSnapshot.rpm,
+        sizeof(tofuavMspSnapshot.rpm), MSP_DIRECTION_REPLY, MSP_V2_NATIVE);
 }
 
 // taskUpdateRxMain() has occasional peaks in execution time so normal moving average duration estimation doesn't work
@@ -426,7 +465,7 @@ task_attribute_t task_attributes[TASK_COUNT] = {
     [TASK_SYSTEM] = DEFINE_TASK("SYSTEM", "LOAD", NULL, taskSystemLoad, TASK_PERIOD_HZ(10), TASK_PRIORITY_MEDIUM_HIGH),
     [TASK_MAIN] = DEFINE_TASK("SYSTEM", "UPDATE", NULL, taskMain, TASK_PERIOD_HZ(1000), TASK_PRIORITY_MEDIUM_HIGH),
     [TASK_SERIAL] = DEFINE_TASK("SERIAL", NULL, NULL, taskHandleSerial, TASK_PERIOD_HZ(100), TASK_PRIORITY_LOW),
-    [TASK_TOFUAV_MSP_STREAM] = DEFINE_TASK("TOFUAV_MSP", NULL, NULL, taskTofuavMspStream, TASK_PERIOD_HZ(TOFUAV_MSP_STREAM_RATE_HZ), TASK_PRIORITY_MEDIUM),
+    [TASK_TOFUAV_MSP_STREAM] = DEFINE_TASK("TOFUAV_MSP", NULL, tofuavMspSnapshotReady, taskTofuavMspStream, TASK_PERIOD_HZ(TOFUAV_MSP_STREAM_RATE_HZ), TASK_PRIORITY_MEDIUM),
     [TASK_BATTERY_ALERTS] = DEFINE_TASK("BATTERY_ALERTS", NULL, NULL, taskBatteryAlerts, TASK_PERIOD_HZ(5), TASK_PRIORITY_MEDIUM),
     [TASK_BATTERY_VOLTAGE] = DEFINE_TASK("BATTERY_VOLTAGE", NULL, NULL, batteryUpdateVoltage, TASK_PERIOD_HZ(SLOW_VOLTAGE_TASK_FREQ_HZ), TASK_PRIORITY_MEDIUM), // Freq may be updated in tasksInit
     [TASK_BATTERY_CURRENT] = DEFINE_TASK("BATTERY_CURRENT", NULL, NULL, batteryUpdateCurrentMeter, TASK_PERIOD_HZ(50), TASK_PRIORITY_MEDIUM),
@@ -439,7 +478,7 @@ task_attribute_t task_attributes[TASK_COUNT] = {
     [TASK_STACK_CHECK] = DEFINE_TASK("STACKCHECK", NULL, NULL, taskStackCheck, TASK_PERIOD_HZ(10), TASK_PRIORITY_LOWEST),
 #endif
 
-    [TASK_GYRO] = DEFINE_TASK("GYRO", NULL, NULL, taskGyroSample, TASK_GYROPID_DESIRED_PERIOD, TASK_PRIORITY_REALTIME),
+    [TASK_GYRO] = DEFINE_TASK("GYRO", NULL, NULL, taskGyroWithTofuavSample, TASK_GYROPID_DESIRED_PERIOD, TASK_PRIORITY_REALTIME),
     [TASK_FILTER] = DEFINE_TASK("FILTER", NULL, NULL, taskFiltering, TASK_GYROPID_DESIRED_PERIOD, TASK_PRIORITY_REALTIME),
     [TASK_PID] = DEFINE_TASK("PID", NULL, NULL, taskMainPidLoop, TASK_GYROPID_DESIRED_PERIOD, TASK_PRIORITY_REALTIME),
 
