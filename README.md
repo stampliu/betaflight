@@ -1,3 +1,5 @@
+[ToFUAV BETAFPVG473 build, tests and MSP protocol](tofuav/README.md)
+
 ![Betaflight](https://raw.githubusercontent.com/betaflight/.github/main/profile/images/bf_logo.svg#gh-light-mode-only)
 ![Betaflight](https://raw.githubusercontent.com/betaflight/.github/main/profile/images/bf_logo_dark.svg#gh-dark-mode-only)
 
